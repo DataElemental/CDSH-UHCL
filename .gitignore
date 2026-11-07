@@ -1,0 +1,14 @@
+logs/
+results*/
+content/
+__pycache__/
+*.pth
+!results_csv/
+bin/
+lib/
+lib64
+share/
+include/
+pyvenv.cfg
+.ipynb_checkpoints/
+data/

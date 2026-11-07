@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "Citation details will be added when the accompanying manuscript is published."
+title: "CDSH / UHCL: Contextual Data-Space Hierarchy (code)"
+authors:
+  - family-names: Moradi
+    given-names: Hosein
+  - family-names: Bouzarjomehri Amnieh
+    given-names: Danial
+  - family-names: Razzaghi
+    given-names: Parvin
+repository-code: "https://github.com/DataElemental/CDSH-UHCL"
