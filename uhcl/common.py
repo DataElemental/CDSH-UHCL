@@ -1,4 +1,4 @@
-"""Shared utilities: global seeding and a tensor conversion that also accepts tensors."""
+"""Shared utilities: global seeding and a to-tensor conversion that also accepts tensors."""
 import copy
 import json
 import os
@@ -19,7 +19,8 @@ from tqdm import tqdm
 
 
 def set_seed(seed=59):
-    """Seed python, numpy and torch (CPU and all CUDA devices)."""
+    """Seed python, numpy and torch (CPU and all CUDA devices). cuDNN is not set to deterministic mode, so GPU runs
+    with the same seed agree closely but not bit for bit."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)

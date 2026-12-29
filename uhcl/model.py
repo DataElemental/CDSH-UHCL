@@ -1,4 +1,5 @@
-"""ResNet backbone with a two-layer projector; the L2-normalised projector output is the embedding z used by the loss."""
+"""ResNet backbone with a two-layer projector. The L2-normalised projector output is the embedding z used by UHCL and by
+every evaluation score."""
 import copy
 import json
 import os
@@ -19,9 +20,15 @@ from tqdm import tqdm
 
 
 class SmallResNet(nn.Module):
-    """ResNet-18/50 backbone (optionally ImageNet-pretrained) + projector Linear(512)-ReLU-Linear(embed_dim).
-    forward(x) returns (emb, z): emb is z L2-normalised (the embedding used by UHCL), z the raw projector output.
-    clf_head (optional, num_classes) is a linear head on emb; the baselines and the auxiliary CE use heads on this embedding."""
+    """ResNet-18 or ResNet-50 (optionally ImageNet-pretrained, final fc removed) + projector
+    AvgPool-Flatten-Linear(512)-ReLU-Linear(embed_dim).
+
+    forward(x) returns (emb, z): z is the raw projector output [B, embed_dim], emb = z / ||z|| is the embedding used by
+    the loss, the probes and the OOD scores.
+    Classification heads act on the raw output z: build_experiment() attaches fine_head (100) and coarse_head (20) for
+    CIFAR-100 (used by the auxiliary CE of D+CE and by the CE/OE baselines). clf_head (num_classes) is created by
+    build_experiment() with 3 outputs but is not used in training or evaluation; it is kept so that the released
+    checkpoints load with strict key matching."""
 
     def __init__(self, embed_dim=128, pretrained=False, in_channels=3, depth= 18, num_classes=None):
         super().__init__()
@@ -35,8 +42,8 @@ class SmallResNet(nn.Module):
             proj_in_features = 512 # ResNet18 outputs 512 features before the final layer
 
         if in_channels != 3:
-            # If the input channels are not 3, we need to modify the first convolutional layer.
-            # We keep the original weights for the 3 input channels and initialize the new channels randomly.
+            # Not used for the reported (RGB) experiments: replace conv1 for other channel counts, copying the
+            # pretrained RGB filters and initialising the extra channels (Kaiming).
             original_conv1 = net.conv1
             net.conv1 = nn.Conv2d(in_channels, 64, kernel_size=7, stride=2, padding=3, bias=False)
             if pretrained:
@@ -57,17 +64,13 @@ class SmallResNet(nn.Module):
             nn.Linear(512, embed_dim),        # Input: [batch_size, 512], Output: [batch_size, embed_dim]
         )
 
-        # Optional classification head for anomaly/noise detection
+        # Unused linear head on z (see the class docstring); kept for checkpoint compatibility.
         self.clf_head = None
         if num_classes is not None:
             self.clf_head = nn.Linear(embed_dim, num_classes)
 
     def forward_features_and_logits(self, x):
-        """
-        Returns:
-          emb:  [B, D]
-          logits: [B, num_classes]   <- from clf_head (inlier/outlier/noise)
-        """
+        """Not called anywhere in this code. (As written it would fail: self(x) returns the pair (emb, z).)"""
         emb = self(x, return_embeddings=True)
     
         if self.clf_head is None:
@@ -77,14 +80,13 @@ class SmallResNet(nn.Module):
         return emb, logits
 
     
-    #**** there might be a problem with last layer of my model, 
-    #     double check if not including N outputs (classification probablities) in the output cause any error
 
     
     
 
     def forward(self, x, return_embeddings=True):
-        """Returns (normalised embedding, raw projector output); `return_embeddings` is kept for compatibility and ignored."""
+        """Return (emb, z): emb = L2-normalised projector output, z = raw projector output. `return_embeddings` is
+        ignored (kept so that older call sites keep working)."""
         z = self.backbone(x)
         z = self.projector(z)
         emb = F.normalize(z, p=2, dim=1)

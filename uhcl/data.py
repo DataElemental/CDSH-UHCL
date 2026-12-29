@@ -1,5 +1,13 @@
-"""Datasets and transforms: CIFAR-100 with fine/coarse labels (CIFAR100Hierarchy), CIFAR-10 with indexed labels,
-uniform/Gaussian noise images, and the train/test augmentation pipelines."""
+"""Datasets and transforms.
+
+CIFAR100Hierarchy  CIFAR-100 returning (image, fine label, coarse label), with per-class index lists for tuple sampling
+CIFAR10Indexed     CIFAR-10 with per-class index lists (only for CIFAR-10 as the inlier set; not used in the paper)
+RandomNoiseDataset noise images drawn fresh on every access, in the network input space (no normalisation)
+get_transforms     the training augmentation and the test transform (both end with ImageNet normalisation)
+
+experiment.py imports this module with `import *`, so the imports below are also its imports.
+get_random_coarse_split and split_dataset_by_labels are not used by the reported experiments.
+"""
 import copy
 import json
 import os
@@ -23,8 +31,11 @@ from .common import ToTensorSafe
 IMG_SIZE = {"mnist": 28, "fashionmnist": 28, "emnist": 28, "cifar10": 32, "cifar100": 32, "svhn": 32}
 
 def get_transforms(name, mode="train"):
-    """Transform pipeline for dataset `name`. Training: random resized crop (0.2-1.0), flip, colour jitter, random grayscale,
-    ImageNet normalisation. Test: resize + the same normalisation."""
+    """Transform pipeline for dataset `name` (CIFAR images: 32x32).
+    mode="train": RandomResizedCrop(32, scale 0.2-1.0), horizontal flip (p 0.5), ColorJitter(0.4, 0.4, 0.4, 0.1),
+                  RandomGrayscale (p 0.2), ImageNet mean/std normalisation; applied independently to every image.
+    otherwise:    Resize(32) + CenterCrop(32) (identity for 32x32 images) and the same normalisation.
+    The grayscale branch (MNIST-type names) is not used for the reported experiments."""
     size = IMG_SIZE.get(name, 32)
     tensorizer = ToTensorSafe()
     if name in ["mnist", "fashionmnist", "emnist"]:
@@ -37,7 +48,6 @@ def get_transforms(name, mode="train"):
     # color image datasets (CIFAR*)
     if mode == "train":
         return transforms.Compose([
-        # MUST BE ENABLED for contrastive invariance
         transforms.RandomResizedCrop(size, scale=(0.2, 1.0)),
         transforms.RandomHorizontalFlip(p=0.5),
         
@@ -69,7 +79,9 @@ def get_transforms(name, mode="train"):
             ),
         ])
 class RandomNoiseDataset(Dataset):
-      """Unstructured noise images (label -1): uniform U[0,1) (used in the paper) or Gaussian N(0,1) per pixel, drawn fresh on each access."""
+      """`num` noise images of `shape` with label -1: uniform U[0,1) per value (the paper) or Gaussian N(0,1). A new image
+      is drawn on every access (the index is ignored). The values are used directly as network input, without the
+      ImageNet normalisation applied to real images."""
       def __init__(self, num: int, shape: Tuple[int, int, int], kind: str = "uniform"):
             if kind not in ("uniform", "gaussian"):
                 raise ValueError(f"noise kind must be uniform|gaussian, got {kind}")
@@ -86,10 +98,8 @@ import torch
 from torch.utils.data import Subset
 
 def get_random_coarse_split(dataset, split_ratio=0.5, seed=None):
-    """
-    Randomly selects a subset of coarse labels to be 'inliers'.
-    Returns a set of inlier coarse labels.
-    """
+    """Not used by the reported experiments (kept from an earlier coarse-class split setup).
+    Randomly selects a subset of coarse labels to be 'inliers'; returns the set of inlier coarse labels."""
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed)
@@ -104,9 +114,8 @@ def get_random_coarse_split(dataset, split_ratio=0.5, seed=None):
     return inlier_labels
 
 def split_dataset_by_labels(full_dataset, inlier_coarse_labels):
-    """
-    Splits a dataset into in/out sets based on a PRE-DEFINED set of coarse labels.
-    """
+    """Not used by the reported experiments (kept from an earlier coarse-class split setup).
+    Splits a dataset into in/out sets based on a pre-defined set of coarse labels."""
     # 1. Identify Outlier Indices for the 'out_dataset'
     #    Iterate through all coarse labels in the dataset; if not in inlier list, it's an outlier.
     outlier_indices = []
@@ -153,11 +162,9 @@ import numpy as np
 from collections import defaultdict
 
 class CIFAR100Hierarchy(datasets.CIFAR100):
-    """
-    Custom CIFAR-100 dataset that exposes both fine and coarse labels.
-    CIFAR-100 has 20 coarse categories (superclasses), each containing 5 fine categories.
-    Includes indexing for efficient sampling.
-    """
+    """CIFAR-100 returning (image, fine label, coarse label). The coarse label is the official CIFAR-100 superclass
+    (20 superclasses of 5 fine classes each; mapping in coarse_to_fine). fine_label_indices / coarse_label_indices map
+    each label to the list of dataset indices with that label and are used by the tuple sampler."""
     def __init__(self, root, train=True, transform=None, target_transform=None, download=False):
         super().__init__(root, train=train, transform=transform,
                          target_transform=target_transform, download=download)
@@ -217,9 +224,8 @@ class CIFAR100Hierarchy(datasets.CIFAR100):
         return img, fine_target, coarse_target
 
 class CIFAR10Indexed(datasets.CIFAR10):
-    """
-    Custom CIFAR-10 dataset with pre-computed indices for faster sampling.
-    """
+    """CIFAR-10 with label_indices (label -> list of dataset indices), for CIFAR-10 as a flat inlier set. In the paper
+    CIFAR-10 is only an OOD set and is loaded with torchvision's plain CIFAR10."""
     def __init__(self, root, train=True, transform=None, target_transform=None, download=False):
         super().__init__(root, train=train, transform=transform,
                          target_transform=target_transform, download=download)

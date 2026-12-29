@@ -1,5 +1,10 @@
-"""UHCL training loop: tuple batches, hinge loss (+ optional auxiliary cross-entropy via cfg["aux_weight"]), Adam with cosine
-learning-rate decay, periodic and final checkpoints."""
+"""UHCL training loop.
+
+Per step: a batch of cfg batch_size tuples from TupleDataset -> one forward pass over all B*N images -> UHCL on the
+L2-normalised embeddings [B, N, D] + aux_weight * auxiliary cross-entropy. Adam (lr, weight_decay) with cosine
+annealing from lr to min_lr over cfg epochs (stepped once per epoch). The checkpoint <ckpt_dir>/<experiment>_last.pth
+is written every 10 epochs and at the end (overwritten each time).
+"""
 import copy
 import json
 import os
@@ -23,11 +28,8 @@ from .sampler import TupleDataset, worker_init
 
 
 def train(cfg):
-    """
-    Train the UHCL model.
-
-    This function does NOT evaluate the model.
-    """
+    """Train one UHCL model from cfg (see docs/CONFIG.md). Does not evaluate; returns the model, the datasets,
+    the per-epoch history (uhcl_loss, aux_loss, lr) and the final checkpoint path."""
 
     device = cfg["device"]
 
@@ -42,7 +44,7 @@ def train(cfg):
     noise_test = exp["noise_test"]
 
     roles = exp["roles"]
-    print("UHCL roles:", roles, "margins:", {j: round(a, 4) for j, a in level_margins(roles, cfg["alpha"], cfg["alpha_decay"], cfg.get("margin_mode", "position")).items()})
+    print("UHCL roles:", roles, "margins:", {j: round(a, 4) for j, a in level_margins(roles, cfg["alpha"], cfg["alpha_decay"], cfg.get("margin_mode", "position"), cfg.get("margin_budget", 1.0)).items()})
     is_hierarchical = exp["is_hierarchical"]
     embed_dim = exp["embed_dim"]
 
@@ -96,7 +98,7 @@ def train(cfg):
 
     nw = cfg.get("sampler_workers", 6)
     main_loader = DataLoader(
-        TupleDataset(in_train, out_train, noise_train, roles, is_hierarchical),
+        TupleDataset(in_train, out_train, noise_train, roles, is_hierarchical, corrupt=cfg.get("corrupt")),
         batch_size=cfg["batch_size"],
         shuffle=True,
         drop_last=True,
@@ -145,7 +147,7 @@ def train(cfg):
             # -------------------------------------------------
 
             B, N_levels, C, H, W = X.shape
-            n_in = y_fine.shape[1]  # inlier positions come first among the labelled roles
+            n_in = y_fine.shape[1]  # number of inlier positions; they are the first n_in positions of every tuple
 
             X = X.view(
                 B * N_levels,
@@ -154,7 +156,7 @@ def train(cfg):
                 W
             )
 
-            Z_all, logits_all = model(X)
+            Z_all, logits_all = model(X)   # Z_all: L2-normalised embeddings; logits_all: RAW projector output z
 
             Z_all = Z_all.view(
                 B,
@@ -178,11 +180,14 @@ def train(cfg):
                 alpha_base=cfg["alpha"],
                 alpha_decay=cfg["alpha_decay"],
                 margin_mode=cfg.get("margin_mode", "position"),
+                margin_budget=cfg.get("margin_budget", 1.0),
                 device=device
             )
 
             # -------------------------------------------------
-            # Auxiliary classification
+            # Auxiliary classification (D+CE): CE of fine_head and coarse_head on the raw projector output z of
+            # every inlier position. It is computed in every run but enters the loss only through aux_weight, so
+            # with aux_weight = 0 (all configurations except D+CE) the heads receive no gradient.
             # -------------------------------------------------
 
             if cfg["inlier_dataset"] == "cifar100":

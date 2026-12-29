@@ -6,7 +6,7 @@
 Anchor view : cosine between each CIFAR-100 test anchor and one partner per role (f+, f-, c-, CIFAR-10,
               SVHN, noise), compared with the row-0 ceilings 1 - sum(alpha) implied by the config's margins.
 Tuple view  : canonical 6-position tuples [anchor, f+, f-, c-, ood, noise]; mean similarity matrix S and the
-              ceilings c_ij = 1 - sum_{m=i+1..j} alpha_m (defined only where both roles were trained).
+              per-level ceilings c_j = 1 - sum_{m<=j} alpha_m, valid for every pair (k, j), k<j (defined only where both roles were trained).
 Also        : noise-direction statistics, and the UHCL loss of the config on held-out tuples.
 Writes <out>.json (summary) and <out>.npz (raw per-pair cosines, for histograms).
 """
@@ -103,8 +103,13 @@ def config_positions(roles):
 
 
 def ceiling(i, j, margins):
-    """c_ij = 1 - sum_{m=i+1..j} alpha_m for config positions i<j."""
+    """c_ij = 1 - sum_{m=i+1..j} alpha_m for config positions i<j (the weaker, pair-specific bound)."""
     return 1.0 - sum(margins[m] for m in range(i + 1, j + 1))
+
+
+def level_ceiling(j, margins):
+    """c_j = 1 - sum_{m=1..j} alpha_m: bounds S_kj for EVERY k<j in a satisfied tuple (take i=0 in the margin inequality)."""
+    return ceiling(0, j, margins)
 
 
 def stats(x):
@@ -142,7 +147,8 @@ def main():
     model = exp["model"]
     roles = exp["roles"]
     margin_mode = cfg.get("margin_mode", "position")
-    margins = level_margins(roles, cfg["alpha"], cfg["alpha_decay"], margin_mode)
+    margin_budget = cfg.get("margin_budget", 1.0)
+    margins = level_margins(roles, cfg["alpha"], cfg["alpha_decay"], margin_mode, margin_budget)
     tte = get_transforms("cifar100", "test")
 
     zin, fine, coarse = embed(exp["in_test"], model, device, args.n, args.seed)
@@ -188,7 +194,7 @@ def main():
         for i, ri in enumerate(FULL_ROLES):
             for j, rj in enumerate(FULL_ROLES):
                 if i < j and ri in pos and rj in pos and pos[ri] < pos[rj]:
-                    C[i, j] = ceiling(pos[ri], pos[rj], margins)
+                    C[i, j] = level_ceiling(pos[rj], margins)
         res["tuple_view"][name] = {"mean": S.mean(0).tolist(), "std": S.std(0).tolist(),
                                    "ceiling": np.where(np.isnan(C), None, C).tolist()}
         raw[f"S_{name}"] = S[:2000]
@@ -204,7 +210,7 @@ def main():
         T = tbl.tuples(roles, a, pool)
         e = bk[T].to(device)
         return float(uhcl(e, roles=roles, alpha_base=cfg["alpha"], alpha_decay=cfg["alpha_decay"],
-                          margin_mode=margin_mode))
+                          margin_mode=margin_mode, margin_budget=margin_budget))
 
     res["loss_test_noaug"] = config_loss(zin, fine, coarse, len(zin))
     if args.train_n:
