@@ -1,0 +1,55 @@
+{
+  "experiment_name": "ablDc_cifar100_r18",
+  "inlier_dataset": "cifar100",
+  "outlier_dataset": "both",
+  "depth": 18,
+  "pretrained": true,
+  "epochs": 100,
+  "batch_size": 100,
+  "anchors_per_fine": 1,
+  "lr": 0.0001,
+  "min_lr": 1e-06,
+  "aux_weight": 0.0,
+  "weight_decay": 0.0,
+  "alpha": 0.5,
+  "alpha_decay": 0.5,
+  "embed_dim": 128,
+  "num_workers": 0,
+  "sampler_workers": 6,
+  "ckpt_dir": "./content/checkpoints",
+  "results_dir": "./results",
+  "resume_ckpt_path": null,
+  "seed": 59,
+  "noise_trajectory_steps": 50,
+  "noise_trajectory_samples": 2000,
+  "noise_trajectory_seed": 35,
+  "noise_trajectory_final_alpha_bar": 0.0,
+  "eval_batch_size": 256,
+  "probe_epochs": 100,
+  "three_class_probe_epochs": 100,
+  "knn_k": 20,
+  "run_noise_trajectory": true,
+  "run_embedding_plots": false,
+  "roles": [
+    "anchor",
+    "f+",
+    "f-",
+    "c-",
+    "ood",
+    "noise"
+  ],
+  "noise_type": "uniform",
+  "noise_trajectory_kind": "uniform",
+  "corrupt": {
+    "p_real": 0.1,
+    "real_range": [
+      0.05,
+      0.3
+    ],
+    "p_noise": 0.1,
+    "noise_range": [
+      0.7,
+      0.95
+    ]
+  }
+}

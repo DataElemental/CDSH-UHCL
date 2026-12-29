@@ -1,5 +1,11 @@
-"""Tuple sampling: builds UHCL training tuples [anchor, f+, f-, c-, ood, noise] (or any subset of roles) from the inlier,
-OOD and noise datasets; TupleDataset lets DataLoader workers build tuples in parallel."""
+"""Tuple sampling for UHCL.
+
+TupleDataset (used for training) returns one tuple per item: an anchor of a given fine class and one sample per further
+role, drawn relative to the anchor (see _draw_inlier and uhcl.loss for the roles). Anchor classes cycle over the item
+index, so in one epoch (50 000 tuples) every CIFAR-100 fine class is the anchor class exactly 500 times; batches are
+drawn by DataLoader shuffling and are therefore balanced only in expectation. sample_hierarchy_batch builds one batch
+directly (one anchor per class until the batch is full); it is used by the tests.
+"""
 import copy
 import json
 import os
@@ -29,7 +35,10 @@ def _unpack(item):
 
 
 def _draw_inlier(ds, role, idx0, fine0, coarse0, hier):
-    """Return index of the sample for an inlier role relative to the anchor."""
+    """Dataset index of the sample for inlier role `role`, drawn uniformly given the anchor (index idx0, labels
+    fine0/coarse0). f+: same fine class, other image (the anchor itself only if the class has one image).
+    f-: other fine class of the same coarse class (flat data: any other class). c-: an image of another coarse class.
+    neg: an image of any other fine class (flat negative)."""
     label_idx = ds.fine_label_indices if hier else ds.label_indices
     if role == "f+":
         cands = [i for i in label_idx[fine0] if i != idx0]
@@ -100,8 +109,28 @@ def sample_hierarchy_batch(in_dataset, out_dataset, noise_dataset,
     return X, yf, yc
 
 
-def sample_tuple(in_dataset, out_dataset, noise_dataset, roles, is_hierarchical, label):
-    """One tuple for an anchor of class `label`. Returns (X [N,C,H,W], yfine list, ycoarse list)."""
+def diffuse_pixels(x, frac):
+    """Partly corrupted copy of x [C,H,W]: round(frac*H*W) random pixel positions (all channels of each) are replaced by
+    uniform noise U[0,1), the training noise, in the network input space (after normalisation). Used only by the
+    optional `corrupt` setting (configuration D_c and the OE control of the appendix)."""
+    C, H, W = x.shape
+    k = int(round(frac * H * W))
+    if k <= 0:
+        return x
+    x = x.clone().view(C, H * W)
+    pos = torch.randperm(H * W)[:k]
+    x[:, pos] = torch.rand(C, k)
+    return x.view(C, H, W)
+
+
+def sample_tuple(in_dataset, out_dataset, noise_dataset, roles, is_hierarchical, label, corrupt=None):
+    """One tuple for an anchor of class `label`. Returns (X [N,C,H,W], yfine list, ycoarse list).
+
+    corrupt (optional dict, off by default; only configuration D_c uses it) adds partly corrupted samples:
+      p_real, real_range  : with probability p_real each non-anchor real member (f+, f-, c-, ood) keeps its role but
+                            has a fraction ~U(real_range) of its pixel positions replaced by noise (default 0.05-0.3);
+      p_noise, noise_range: with probability p_noise the noise member is replaced by a real image (inlier or OOD,
+                            50/50) with a fraction ~U(noise_range) of its pixels replaced (default 0.7-0.95)."""
     label_idx = in_dataset.fine_label_indices if is_hierarchical else in_dataset.label_indices
     idx0 = random.choice(label_idx[label])
     x0, fine0, coarse0 = _unpack(in_dataset[idx0])
@@ -113,18 +142,31 @@ def sample_tuple(in_dataset, out_dataset, noise_dataset, roles, is_hierarchical,
             x, f, c = _unpack(in_dataset[_draw_inlier(in_dataset, role, idx0, fine0, coarse0, is_hierarchical)])
         else:
             kind = random.choice(["ood", "noise"]) if role == "outlier" else role
+            if kind == "noise" and corrupt and random.random() < corrupt.get("p_noise", 0.0):
+                base = random.choice([in_dataset, out_dataset])
+                xn = _unpack(base[random.randrange(len(base))])[0]
+                xs.append(diffuse_pixels(xn, random.uniform(*corrupt.get("noise_range", (0.7, 0.95)))))
+                continue
             ds = out_dataset if kind == "ood" else noise_dataset
-            xs.append(ds[random.randrange(len(ds))][0])
+            x_o = ds[random.randrange(len(ds))][0]
+            if kind == "ood" and corrupt and random.random() < corrupt.get("p_real", 0.0):
+                x_o = diffuse_pixels(x_o, random.uniform(*corrupt.get("real_range", (0.05, 0.3))))
+            xs.append(x_o)
             continue
+        if role != "anchor" and corrupt and random.random() < corrupt.get("p_real", 0.0):
+            x = diffuse_pixels(x, random.uniform(*corrupt.get("real_range", (0.05, 0.3))))
         xs.append(x); yf.append(f); yc.append(c)
     return torch.stack(xs), yf, yc
 
 
 class TupleDataset(Dataset):
-    """Each item is one UHCL tuple; anchor classes cycle so every batch is class-balanced.
-    Use with a DataLoader (num_workers>0) so tuple construction runs in parallel."""
+    """Each item is one tuple (X [N,C,H,W], fine labels, coarse labels; labels only for the inlier positions).
+    Item i has an anchor of class labels[i % n_classes], so every class is the anchor class equally often per epoch.
+    One epoch has `length` items (default len(in_dataset), 50 000 for CIFAR-100). Use with DataLoader workers
+    (cfg sampler_workers) and worker_init so that tuple construction runs in parallel with distinct random streams."""
 
-    def __init__(self, in_dataset, out_dataset, noise_dataset, roles, is_hierarchical, length=None):
+    def __init__(self, in_dataset, out_dataset, noise_dataset, roles, is_hierarchical, length=None, corrupt=None):
+        self.corrupt = corrupt
         self.roles = check_roles(roles)
         if "c-" in self.roles and not is_hierarchical:
             raise ValueError("role 'c-' needs a hierarchical (coarse-labelled) inlier set")
@@ -141,7 +183,7 @@ class TupleDataset(Dataset):
 
     def __getitem__(self, i):
         label = self.labels[i % len(self.labels)]
-        X, yf, yc = sample_tuple(*self.args, self.roles, self.hier, label)
+        X, yf, yc = sample_tuple(*self.args, self.roles, self.hier, label, self.corrupt)
         return X, torch.tensor(yf, dtype=torch.long), torch.tensor(yc, dtype=torch.long)
 
 

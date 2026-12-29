@@ -155,7 +155,7 @@ def main():
            "outlier_dataset": cfg["outlier_dataset"], "epochs": cfg["epochs"],
            "roles": "|".join(exp["roles"]),
            "margins": "|".join(f"{a:.4g}" for a in level_margins(
-               exp["roles"], cfg["alpha"], cfg["alpha_decay"], cfg.get("margin_mode", "position")).values()),
+               exp["roles"], cfg["alpha"], cfg["alpha_decay"], cfg.get("margin_mode", "position"), cfg.get("margin_budget", 1.0)).values()),
            "noise_type": cfg.get("noise_type", "uniform"),
            "probe_ood": cfg.get("probe_ood", cfg["outlier_dataset"]),
            "backbone_outliers": cfg["outlier_dataset"],

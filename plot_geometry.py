@@ -4,7 +4,7 @@
 
 Expects <dir>/<K>_seed<s>.json/.npz for configs K in A..E (any subset). Writes
   fig_ladder.pdf  : measured anchor-to-role cosine (mean, 5-95% band, mean over seeds) vs row-0 ceilings
-  fig_tuple.pdf   : tuple-view similarity matrix of config D (lower triangle: row j, column i<j; mean S_ij vs ceiling c_ij), CIFAR-10 and SVHN tuples
+  fig_tuple.pdf   : tuple-view similarity matrix of config D (lower triangle: row j, column i<j; mean S_ij vs the per-level ceiling c_j of row j), CIFAR-10 and SVHN tuples
   fig_hist.pdf    : per-role cosine histograms, config A vs D
 """
 import argparse
@@ -23,10 +23,13 @@ CANON = ["anchor", "f+", "f−", "c−", "ood", "noise"]
 COLOR = {"mean": "#0072B2", "ceil": "#D55E00"}
 
 
-def load(dirname):
+def load(dirname, keep="ABCDE"):
+    """Only the ablation configurations by default (the appendix variant Dc is measured in the same folder)."""
     runs = {}
     for f in sorted(glob.glob(os.path.join(dirname, "*_seed*.json"))):
         k = os.path.basename(f).split("_seed")[0]
+        if k not in keep:
+            continue
         runs.setdefault(k, []).append((json.load(open(f)), f[:-5] + ".npz"))
     return runs
 
@@ -67,6 +70,8 @@ def fig_tuple(runs, out, k="D"):
     for ax, name in zip(axes, ("c10", "svhn")):
         M = np.mean([np.array(d["tuple_view"][name]["mean"], dtype=float) for d, _ in runs[k]], axis=0)
         C = np.array(runs[k][0][0]["tuple_view"][name]["ceiling"], dtype=float)
+        # per-level ceiling c_j = c_0j holds for every pair (i, j), i<j: use the anchor-column value for the whole row
+        C = np.repeat(C[0:1, :], 6, axis=0)
         # lower triangle: row j, column i<j holds S_ij (the pair of an earlier and a later level)
         shown = np.where(np.tril(np.ones_like(M), -1) > 0, M.T, np.nan)
         im = ax.imshow(shown, cmap="Blues", vmin=-0.6, vmax=1.0)
@@ -114,5 +119,6 @@ if __name__ == "__main__":
     runs = load(a.dir)
     fig_ladder(runs, os.path.join(a.out, "fig_ladder.pdf"))
     fig_tuple(runs, os.path.join(a.out, "fig_tuple.pdf"))
-    fig_hist(runs, os.path.join(a.out, "fig_hist.pdf"))
+    if all(os.path.exists(r[1]) for v in runs.values() for r in v):   # histograms need the raw .npz (not in results_csv/)
+        fig_hist(runs, os.path.join(a.out, "fig_hist.pdf"))
     print("wrote figures for", sorted(runs))

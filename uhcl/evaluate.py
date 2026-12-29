@@ -1,5 +1,23 @@
-"""Evaluation of a trained embedding: kNN and linear probes (fine/coarse), classifier-free OOD scores (prototype, kNN),
-three-class probe (inlier/outlier/noise), noise-corruption trajectory, and checkpoint loading for evaluation."""
+"""Evaluation of a frozen embedding (evaluate_manuscript is the entry point used by run.py and baselines.py).
+
+All scores use the L2-normalised projector output z.
+  Inlier structure : kNN accuracy (k = knn_k, cosine, against the training embeddings), linear and cosine probes, each
+                     at the fine (100-way) and coarse (20-way) level.
+  Classifier-free  : prototype score = 1 - max cosine to the 100 fine-class mean directions of the training
+  OOD scores         embeddings; kNN score = 1 - cosine to the k-th nearest training embedding. No outlier data, head
+                     or probe is used. Internally (function and CSV column names) these are called "label_free";
+                     note that the prototypes do use the fine labels of the training set.
+  Probe-based      : a three-class linear probe (inlier / outlier / noise) on the frozen embedding; generic OOD
+                     score = 1 - P(inlier). Its outlier class is fitted on cfg probe_ood (default: the backbone's
+                     outlier set).
+  Corruption       : evaluate_noise_trajectory mixes test images with one fixed noise image per sample.
+OOD is the positive class in every AUROC / FPR@95 (FPR@95 = fraction of ID test images scored at or above the threshold
+at which 95 % of the OOD images are detected).
+
+Training-set embeddings (kNN bank, prototypes, probe training data) are extracted from exp["in_train"], which carries
+the training augmentation of uhcl.data.get_transforms: one random augmented view per image, not the clean image. Test
+images (CIFAR-100, CIFAR-10, SVHN) use the test transform (resize + normalisation).
+"""
 import copy
 import json
 import os
@@ -111,19 +129,11 @@ def extract_eval_features(
     hierarchical=False,
 ):
     """
-    Extract frozen representations from the trained model.
+    Embeddings of every image of `dataset` (in order, no shuffling), with the model in its current mode.
 
-    The current SmallResNet forward pass is assumed to return:
-
-        z, head_features = model(images)
-
-    where:
-        z            = representation used by UHCL
-        head_features = unnormalized projector output (NOT used for
-                        evaluation; probes use z)
-
-    This function ONLY extracts features and labels.
-    It does NOT perform classification or metric computation.
+    Returns (z, head_features, fine_labels, coarse_labels) as numpy arrays: z = L2-normalised projector output (used
+    by every score and probe), head_features = raw projector output (returned but not used here), labels or None
+    (coarse labels only if hierarchical=True and the dataset returns them).
     """
 
     model.eval()
@@ -857,107 +867,6 @@ def load_checkpoint_for_evaluation(
 
     return exp
 
-# I commented the following because there seemed to be a duplicate of evaluate_manuscript
-# def evaluate_manuscript(
-#     cfg,
-#     exp,
-# ):
-#     """
-#     Manuscript evaluation of an already-trained model.
-#     """
-
-#     model = exp["model"]
-
-#     in_train = exp["in_train"]
-#     in_test = exp["in_test"]
-
-#     out_train = exp["out_train"]
-
-#     noise_train = exp["noise_train"]
-#     noise_test = exp["noise_test"]
-
-#     device = cfg["device"]
-
-
-#     batch_size = config.get(
-#         "eval_batch_size",
-#         256
-#     )
-
-#     probe_epochs = config.get(
-#         "probe_epochs",
-#         100
-#     )
-
-#     # ========================================================
-#     # Validate experiment
-#     # ========================================================
-
-#     if config["inlier_dataset"] != "cifar100":
-
-#         raise ValueError(
-#             "This manuscript evaluation protocol assumes "
-#             "CIFAR-100 is the inlier dataset, because CIFAR-10 "
-#             "and SVHN are being evaluated as near/far OOD."
-#         )
-
-#     print(
-#         "\n=================================================="
-#     )
-
-#     print(
-#         "MANUSCRIPT EVALUATION"
-#     )
-
-#     print(
-#         "=================================================="
-#     )
-
-#     print(
-#         "Inlier: CIFAR-100"
-#     )
-
-#     print(
-#         "Near OOD: CIFAR-10"
-#     )
-
-#     print(
-#         "Far OOD: SVHN"
-#     )
-
-#     print(
-#         f"OOD distribution used to fit 3-class probe: "
-#         f"{config['outlier_dataset']}"
-#     )
-
-#     # ========================================================
-#     # 1. Build CIFAR-10 and SVHN datasets independently
-#     # ========================================================
-
-#     test_transform = get_transforms(
-#         "cifar100",
-#         "test"
-#     )
-
-#     cifar10_test = datasets.CIFAR10(
-#         "./data",
-#         train=False,
-#         transform=test_transform,
-#         download=True
-#     )
-
-#     svhn_test = datasets.SVHN(
-#         "./data",
-#         split="test",
-#         transform=test_transform,
-#         download=True
-#     )
-
-#     # ========================================================
-#     # 2. Build the training OOD dataset for post-hoc
-#     #    3-class probe
-#     # ========================================================
-
 def _probe_ood_dataset(cfg, exp):
     """OOD set used to fit the post-hoc probe. Defaults to the training outlier set; set
     cfg['probe_ood'] to cifar10|svhn|both to decouple it from what the backbone saw."""
@@ -980,9 +889,10 @@ def _probe_ood_dataset(cfg, exp):
 
 @torch.no_grad()
 def label_free_scores(train_z, train_fine, query_z, k=20, device="cpu", chunk=2048):
-    """Label-free OOD scores on the L2-normalised embedding (higher = more OOD).
-    prototype: 1 - max cosine to the CIFAR-100 fine-class mean directions.
-    knn:       1 - cosine similarity to the k-th nearest training embedding."""
+    """Classifier-free OOD scores of query_z (higher = more OOD); "label_free" is the internal name.
+    prototype: 1 - max cosine to the fine-class mean directions (means of train_z per fine label, re-normalised).
+    knn:       1 - cosine to the k-th nearest training embedding.
+    All inputs are L2-normalised embeddings. Returns (prototype_scores, knn_scores) as numpy arrays."""
     train_z = torch.as_tensor(train_z).float().to(device)
     labels = torch.as_tensor(train_fine).long().to(device)
     query_z = torch.as_tensor(query_z).float()
@@ -1001,19 +911,18 @@ def evaluate_manuscript(
     exp,
 ):
     """
-    Main manuscript evaluation.
+    Full evaluation of a trained model (the protocol of the paper; CIFAR-100 inliers only).
 
-    Returns ONLY the paper-facing evaluation results:
-
-        representation
-        inlier_classification
-        ood
-        three_class
-        noise
-
-    Progressive noise-trajectory measurements are deliberately NOT included
-    here. They are run and saved separately so the main manuscript result
-    object stays compact and stable.
+    Returns a dict with the keys
+        representation        kNN / linear / cosine-probe accuracy, fine and coarse
+        inlier_classification empty (kept so that older result files keep the same keys)
+        ood                   per OOD test set (CIFAR10, SVHN): classifier-free scores (label_free_prototype,
+                              label_free_knn) and probe-based scores (generic_ood_score = 1 - P(inlier),
+                              specific_outlier_probability_score = P(outlier))
+        noise_label_free      classifier-free scores of CIFAR-100 test vs 10 000 noise images
+        three_class, noise    three-class probe confusion and noise-detection metrics
+    Test sets: CIFAR-100 test (10 000), CIFAR-10 test (10 000), SVHN test (26 032), noise_test. The corruption
+    trajectory is not part of this dict; it is run and saved separately (uhcl.report.run_noise_trajectory_evaluation).
     """
 
     model = exp["model"]
@@ -1025,8 +934,8 @@ def evaluate_manuscript(
     device = cfg["device"]
 
     batch_size = cfg.get("eval_batch_size", 256)
-    probe_epochs = cfg.get("probe_epochs", 100) #changed from 10
-    three_class_probe_epochs = cfg.get("three_class_probe_epochs", 100) #changed from 30
+    probe_epochs = cfg.get("probe_epochs", 100)
+    three_class_probe_epochs = cfg.get("three_class_probe_epochs", 100)
 
     if cfg["inlier_dataset"] != "cifar100":
         raise ValueError(
@@ -1310,13 +1219,13 @@ def make_noise_trajectory(
     noise_kind="uniform",
 ):
     """
-    Create a controlled Gaussian-noise trajectory.
+    Corruption trajectory from x0 to noise:
 
-    x_t = sqrt(alpha_bar_t) * x0
-          + sqrt(1 - alpha_bar_t) * epsilon
+        x_t = sqrt(alpha_bar_t) * x0 + sqrt(1 - alpha_bar_t) * epsilon,
+        alpha_bar_t = final_alpha_bar + (1 - final_alpha_bar) * cos^2(pi t / 2),  t = 0, 1/steps, ..., 1.
 
-    The SAME epsilon is used for every step so that each
-    sample follows a smooth trajectory from clean -> noise.
+    epsilon is drawn once per image (noise_kind="uniform": U[0,1), the training noise, used in the paper;
+    "gaussian": N(0,1)) and reused at every step, so each image follows one path from clean to pure noise.
 
     Parameters
     ----------
@@ -1497,11 +1406,9 @@ def evaluate_noise_trajectory(
     noise_kind="uniform",
 ):
     """
-    Progressive clean -> Gaussian-noise evaluation.
-
-    The same Gaussian realization is used at every step, producing
-    a smooth trajectory. The post-hoc 3-class probe, fit on L2-normalized embeddings, gives
-    P(Inlier), P(Outlier), and P(Noise).
+    Corruption trajectory of `num_samples` CIFAR-100 test images (see make_noise_trajectory; uniform noise by default,
+    one fixed noise image per sample, generator seeded with `seed`). Per step: cosine between the embeddings of x_t
+    and x_0, and, if a three-class probe is given, its mean P(inlier), P(outlier), P(noise).
     """
 
     model.eval()

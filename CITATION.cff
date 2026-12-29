@@ -1,6 +1,7 @@
 cff-version: 1.2.0
-message: "Citation details will be added when the accompanying manuscript is published."
-title: "CDSH / UHCL: Contextual Data-Space Hierarchy (code)"
+message: "If you use this code, please cite it as below. The accompanying manuscript is under review; its reference will be added after publication."
+type: software
+title: "CDSH-UHCL: Contextual Data-Space Hierarchy and the Unified Hierarchical Contrastive Loss"
 authors:
   - family-names: Moradi
     given-names: Hosein
@@ -8,4 +9,5 @@ authors:
     given-names: Danial
   - family-names: Razzaghi
     given-names: Parvin
+license: GPL-3.0-only
 repository-code: "https://github.com/DataElemental/CDSH-UHCL"
